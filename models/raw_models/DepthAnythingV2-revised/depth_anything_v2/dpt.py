@@ -162,6 +162,7 @@ class DepthAnythingV2(nn.Module):
         use_camera_intrinsics=False,  # Enable camera intrinsics support
         cam_token_inject_layer=None,  # Layer to inject camera token (None = first layer)
         cam_features=None,  # camera-descriptor feature names (None = default 9-D)
+        cam_encoder_arch='transformer',  # 'transformer' (reported models) or 'mlp'
     ):
         super(DepthAnythingV2, self).__init__()
         
@@ -190,6 +191,7 @@ class DepthAnythingV2(nn.Module):
                 dim_out=embed_dim,
                 num_heads=num_heads,
                 features=cam_features,
+                arch=cam_encoder_arch or 'transformer',
             )
         else:
             self.cam_encoder = None

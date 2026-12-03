@@ -403,11 +403,28 @@ def _focal_jitter_alpha(rng, m):
     return float(np.exp(rng.uniform(-np.log(m), np.log(m))))
 
 
+def photometric_jitter(rgb, prng):
+    """Depth-preserving appearance jitter of a uint8 RGB image: gamma,
+    per-channel white-balance gains, grayscale, Gaussian blur, sensor noise."""
+    x = rgb.astype(np.float32) / 255.0
+    if prng.random() < 0.6:
+        x = x ** float(np.exp(prng.uniform(-np.log(1.8), np.log(1.8))))
+    if prng.random() < 0.6:
+        x = x * np.exp(prng.uniform(-np.log(1.25), np.log(1.25), size=3)).astype(np.float32)
+    if prng.random() < 0.15:
+        x = np.repeat((x @ np.array([0.299, 0.587, 0.114], dtype=np.float32))[..., None], 3, axis=2)
+    if prng.random() < 0.3:
+        x = cv2.GaussianBlur(np.ascontiguousarray(x), (0, 0), float(prng.uniform(0.3, 2.0)))
+    if prng.random() < 0.3:
+        x = x + prng.normal(0.0, float(prng.uniform(0.005, 0.04)), x.shape).astype(np.float32)
+    return np.clip(x * 255.0, 0, 255).round().astype(np.uint8)
+
+
 class MultiDomainTrainSet(Dataset):
     """Concatenation of readers with the shared exact-geometry augmentation."""
 
     def __init__(self, readers, net=518, zoom_max=1.0, p_full=0.2, focal_jitter=0.0,
-                 flip=True, aspect_max=0.0, res_jitter=0.0, jpeg_aug=False):
+                 flip=True, aspect_max=0.0, res_jitter=0.0, jpeg_aug=False, photo_aug=False):
         self.readers = readers
         self.offsets = np.cumsum([0] + [len(r) for r in readers])
         self.net = net
@@ -426,6 +443,13 @@ class MultiDomainTrainSet(Dataset):
         # NYU/Cityscapes are lossless: randomly re-compress every domain so
         # compression artefacts cannot act as a dataset identifier
         self.jpeg_aug = jpeg_aug
+        # Nuisance randomisation against appearance shortcuts (compression,
+        # exposure, white balance, colour, sharpness, sensor noise): none of
+        # them changes depth, and they differ systematically between the
+        # training datasets. Drawn from a SEPARATE generator, so the geometric
+        # draws (window, flip, crop, focal jitter) stay identical to a run
+        # without it.
+        self.photo_aug = photo_aug
 
     def __len__(self):
         return int(self.offsets[-1])
@@ -471,6 +495,14 @@ class MultiDomainTrainSet(Dataset):
         K[0, 2] -= x0
         K[1, 2] -= y0
 
+        prng = np.random.default_rng([seed % (2 ** 32), 7]) if self.photo_aug else None
+        if prng is not None and prng.random() < 0.5:
+            # at source resolution, like the compression of the original files
+            q = int(prng.integers(40, 96))
+            _, buf = cv2.imencode('.jpg', np.ascontiguousarray(rgb[..., ::-1]),
+                                  [cv2.IMWRITE_JPEG_QUALITY, q])
+            rgb = cv2.imdecode(buf, cv2.IMREAD_COLOR)[..., ::-1]
+
         if self.jpeg_aug and rng.random() < 0.5:
             q = int(rng.integers(70, 96))
             _, buf = cv2.imencode('.jpg', np.ascontiguousarray(rgb[..., ::-1]),
@@ -507,6 +539,8 @@ class MultiDomainTrainSet(Dataset):
             K[:2] *= res
             size *= res
 
+        if prng is not None:
+            rgb = photometric_jitter(rgb, prng)
         img = (rgb.astype(np.float32) / 255.0 - MEAN) / STD
         return {
             'image': torch.from_numpy(np.ascontiguousarray(img.transpose(2, 0, 1))),
@@ -600,7 +634,7 @@ TRAIN_READERS = {
 
 
 def build_multidomain(spec, net=518, zoom_max=1.0, focal_jitter=0.0, seed=0, val_per_domain=50,
-                      aspect_max=0.0, res_jitter=0.0, jpeg_aug=False, kitti_rgb='jpg'):
+                      aspect_max=0.0, res_jitter=0.0, jpeg_aug=False, kitti_rgb='jpg', photo_aug=False):
     """spec: 'nyu:4000,kitti:4000,...' (domain:samples-per-epoch).
     Returns (trainset, sampler, valset, domain_names)."""
     names, counts = [], []
@@ -612,7 +646,7 @@ def build_multidomain(spec, net=518, zoom_max=1.0, focal_jitter=0.0, seed=0, val
     val_readers = [TRAIN_READERS[n]('val', kitti_rgb=kitti_rgb) for n in names]
     trainset = MultiDomainTrainSet(train_readers, net=net, zoom_max=zoom_max,
                                    focal_jitter=focal_jitter, aspect_max=aspect_max,
-                                   res_jitter=res_jitter, jpeg_aug=jpeg_aug)
+                                   res_jitter=res_jitter, jpeg_aug=jpeg_aug, photo_aug=photo_aug)
     sampler = DomainBalancedSampler(trainset, counts, seed=seed)
     valset = MultiDomainValSet(val_readers, per_domain=val_per_domain, net=net, seed=seed)
     return trainset, sampler, valset, names

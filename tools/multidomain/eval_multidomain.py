@@ -169,13 +169,14 @@ def load_model(args, device):
     uses_k = bool(cfg.get('use_camera_intrinsics'))
     model = DepthAnythingV2(**MODEL_CONFIGS[cfg['encoder']], use_camera_intrinsics=uses_k,
                             cam_token_inject_layer=cfg.get('cam_token_inject_layer'),
-                            cam_features=(cfg['cam_features'].split(',') if cfg.get('cam_features') else None))
+                            cam_features=(cfg['cam_features'].split(',') if cfg.get('cam_features') else None),
+                            cam_encoder_arch=cfg.get('cam_encoder_arch') or 'transformer')
     model.load_state_dict(ckpt['model'], strict=True)
     meta = {'checkpoint': os.path.abspath(args.checkpoint), 'epoch': ckpt.get('epoch'),
             'uses_intrinsics': uses_k, 'train_config': cfg, 'encoder': cfg['encoder'],
             'canonical_focal': float(cfg.get('canonical_focal') or 0.0),
             'relative': cfg['model_type'] == 'basic'}
-    if uses_k:
+    if uses_k and hasattr(model.cam_encoder, 'output_gate'):  # the mlp encoder has no gate
         meta['cam_gate'] = float(model.cam_encoder.output_gate.item())
     return model.to(device).eval(), uses_k, meta
 

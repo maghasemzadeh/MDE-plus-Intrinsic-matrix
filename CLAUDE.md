@@ -46,6 +46,7 @@ Key training arguments:
 - `--freeze-dinov2` (default): Keep DINOv2 backbone frozen; remove flag to fine-tune it
 - `--use-distillation`: Enable teacher-student knowledge distillation
 - `--max-depth`: Maximum depth value for the dataset
+- `--lora-rank N`: Train LoRA updates (rank N, e.g. 8) on the frozen DINOv2 backbone; tune with `--lora-alpha`, `--lora-targets` (`q,k,v,proj,fc1,fc2`, default `q,v`), `--lora-lr-multiplier`. Checkpoints are saved with the updates merged into the backbone weights (`util/lora.py`), so they load like any other checkpoint
 
 ### Model Comparison & Evaluation
 ```bash

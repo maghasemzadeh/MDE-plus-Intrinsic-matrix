@@ -98,6 +98,8 @@ class CameraEncoder(nn.Module):
         mlp_ratio: int = 4,
         init_values: float = 0.01,
         features=None,  # descriptor feature names; None = DEFAULT_CAM_FEATURES
+        arch: str = 'transformer',  # 'transformer' (every reported model) or 'mlp'
+        mlp_hidden: int = 256,  # hidden width of the 'mlp' encoder
         **kwargs,
     ):
         super().__init__()
@@ -105,7 +107,29 @@ class CameraEncoder(nn.Module):
         dim_in = len(self.features)
         self.dim_out = dim_out
         self.trunk_depth = trunk_depth
-        
+        if arch not in ('transformer', 'mlp'):
+            raise ValueError(f"unknown camera encoder arch '{arch}'")
+        self.arch = arch
+
+        if arch == 'mlp':
+            # Plain three-layer MLP, descriptor -> token. The transformer trunk
+            # below only ever sees a sequence of ONE token, where self-attention
+            # reduces to a linear map (softmax over a single key is 1), so it is
+            # a residual MLP in disguise; this is the direct version.
+            # The last layer is zero-initialised: the token starts at exactly 0
+            # (pretrained CLS behaviour preserved), the role output_gate plays in
+            # the transformer encoder.
+            self.mlp = nn.Sequential(
+                nn.Linear(dim_in, mlp_hidden),
+                nn.GELU(),
+                nn.Linear(mlp_hidden, mlp_hidden),
+                nn.GELU(),
+                nn.Linear(mlp_hidden, dim_out),
+            )
+            nn.init.zeros_(self.mlp[-1].weight)
+            nn.init.zeros_(self.mlp[-1].bias)
+            return
+
         # Project intrinsics encoding to embedding dimension
         self.pose_branch = nn.Sequential(
             nn.Linear(dim_in, dim_out // 2),
@@ -167,7 +191,10 @@ class CameraEncoder(nn.Module):
             H, W = image_size[0], image_size[1]
         
         pose_encoding = intrinsics_to_encoding(intrinsics, (H, W), self.features)  # (B, dim_in)
-        
+
+        if self.arch == 'mlp':
+            return self.mlp(pose_encoding).unsqueeze(1)  # (B, 1, dim_out)
+
         # Project to embedding dimension
         pose_tokens = self.pose_branch(pose_encoding)  # (B, dim_out)
         pose_tokens = pose_tokens.unsqueeze(1)  # (B, 1, dim_out)

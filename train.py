@@ -42,6 +42,7 @@ GenericDatasetWithIntrinsics = None
 from depth_anything_v2.dpt import DepthAnythingV2 as DepthAnythingV2Metric
 from util.dist_helper import setup_distributed
 from util.loss import SiLogLoss, ScaleShiftInvariantLoss
+from util.lora import inject_lora, is_lora_param, merged_state_dict, parse_targets
 from util.metric import eval_depth, eval_depth_scale_aligned, compute_scale_and_shift
 from util.utils import init_log
 
@@ -126,16 +127,35 @@ parser.add_argument('--res-jitter', type=float, default=0.0,
 parser.add_argument('--jpeg-aug', action='store_true',
                     help='(--multidomain) re-compress half of all training images as JPEG '
                          '(quality 70-95) so compression cannot identify the dataset')
+parser.add_argument('--photo-aug', action='store_true',
+                    help='(--multidomain) appearance randomisation against dataset shortcuts: JPEG 40-95, '
+                         'gamma, white balance, grayscale, blur, noise; own random stream, so the '
+                         'geometric augmentation draws equal those of a run without it')
 parser.add_argument('--kitti-rgb', choices=['jpg', 'png'], default='jpg',
                     help='(--multidomain) KITTI training RGB: JPEG-95 copies (jpg) or the '
                          'original lossless PNGs (png), which match the PNG test images')
 parser.add_argument('--cam-features', type=str, default=None,
                     help='comma-separated camera-descriptor features (see cam_enc.py); default = the 9-D descriptor')
+parser.add_argument('--cam-encoder', choices=['transformer', 'mlp'], default='transformer',
+                    help='camera encoder body: transformer (2-layer MLP + 4 transformer blocks, every '
+                         'reported model) or mlp (plain 3-layer MLP, zero-initialised output)')
 parser.add_argument('--canonical-focal', type=float, default=0.0,
                     help='(camera-aware models) predict depth in a canonical camera: the output '
                          'is multiplied by f_net / F, f_net = fy * (network-input short side) / '
                          '(image short side), so focal jitter leaves targets unchanged and zoom '
                          'matches appearance (Metric3D-style). 0 disables')
+parser.add_argument('--lora-rank', type=int, default=0,
+                    help='LoRA rank for the frozen DINOv2 backbone (0 = no LoRA). The backbone weights '
+                         'stay frozen and only low-rank updates are trained; checkpoints are saved with '
+                         'the updates merged, so they load like any other checkpoint. Typical: 4-16')
+parser.add_argument('--lora-alpha', type=float, default=None,
+                    help='LoRA scaling numerator; the update is scaled by alpha / rank (default: alpha = rank)')
+parser.add_argument('--lora-targets', type=str, default='q,v',
+                    help='comma-separated backbone layers that get LoRA: q, k, v (attention), '
+                         'proj (attention output), fc1, fc2 (block MLP). Default: q,v')
+parser.add_argument('--lora-lr-multiplier', type=float, default=None,
+                    help='learning-rate multiplier for the LoRA weights, relative to --lr '
+                         '(default: same as --head-lr-multiplier)')
 parser.add_argument('--num-workers', type=int, default=4)
 parser.add_argument('--amp', action='store_true',
                     help='bf16 autocast for model forward passes (loss stays fp32)')
@@ -358,7 +378,8 @@ def main():
             args.multidomain, net=args.img_size, zoom_max=args.zoom_max,
             focal_jitter=args.focal_jitter, seed=args.seed or 0,
             val_per_domain=args.val_per_domain, aspect_max=args.aspect_max,
-            res_jitter=args.res_jitter, jpeg_aug=args.jpeg_aug, kitti_rgb=args.kitti_rgb)
+            res_jitter=args.res_jitter, jpeg_aug=args.jpeg_aug, kitti_rgb=args.kitti_rgb,
+            photo_aug=args.photo_aug)
         args.datasets = ','.join(md_names)
         if rank == 0:
             for r, n in zip(md_trainset.readers, md_sampler.per_domain):
@@ -838,6 +859,7 @@ Training Run Summary:
         'use_camera_intrinsics': args.use_camera_intrinsics,
         'cam_token_inject_layer': args.cam_token_inject_layer,
         'cam_features': args.cam_features.split(',') if args.cam_features else None,
+        'cam_encoder_arch': args.cam_encoder,
     }
 
     if is_metric:
@@ -1038,6 +1060,25 @@ Training Run Summary:
     else:
         if rank == 0:
             logger.info('DINOv2 backbone is trainable')
+
+    # LoRA: low-rank trainable updates on the frozen backbone. Injected after the
+    # pretrained weights are loaded and before the model moves to the device.
+    use_lora = args.lora_rank > 0
+    if use_lora:
+        if not freeze_dinov2:
+            raise ValueError('--lora-rank adapts a frozen backbone; do not combine it with --unfreeze-dinov2')
+        lora_targets = parse_targets(args.lora_targets)
+        lora_alpha = args.lora_alpha if args.lora_alpha is not None else float(args.lora_rank)
+        n_wrapped = inject_lora(model.pretrained, args.lora_rank, lora_alpha, lora_targets)
+        if rank == 0:
+            n_lora = sum(p.numel() for n, p in model.named_parameters() if is_lora_param(n))
+            msg = (f'LoRA enabled: rank={args.lora_rank}, alpha={lora_alpha:g}, targets={lora_targets}, '
+                   f'{n_wrapped} layers wrapped, {n_lora:,} trainable LoRA parameters')
+            print(msg)
+            sys.stdout.flush()
+            logger.info(msg)
+    lora_config = None if not use_lora else {
+        'rank': args.lora_rank, 'alpha': lora_alpha, 'targets': lora_targets, 'merged': True}
     
     # Only use SyncBatchNorm and DDP in distributed mode with CUDA
     if rank == 0:
@@ -1158,10 +1199,21 @@ Training Run Summary:
 
     head_lr_mult = args.head_lr_multiplier
 
+    lora_lr_mult = args.lora_lr_multiplier if args.lora_lr_multiplier is not None else head_lr_mult
+
     if freeze_dinov2:
         # DINOv2 is frozen, so only optimize depth_head and cam_encoder
+        # (group 0), plus the LoRA weights in their own group 1 when enabled
+        named_trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        param_groups = [{'params': [p for n, p in named_trainable if not is_lora_param(n)],
+                         'lr': args.lr * head_lr_mult}]
+        if use_lora:
+            param_groups.append({'params': [p for n, p in named_trainable if is_lora_param(n)],
+                                 'lr': args.lr * lora_lr_mult})
+            if rank == 0:
+                logger.info(f'LoRA learning rate: {args.lr * lora_lr_mult:.7f} (multiplier: {lora_lr_mult})')
         optimizer = AdamW(
-            [{'params': trainable_params, 'lr': args.lr * head_lr_mult}],
+            param_groups,
             lr=args.lr * head_lr_mult, betas=(0.9, 0.999), weight_decay=0.01
         )
         if rank == 0:
@@ -1310,6 +1362,8 @@ Training Run Summary:
                 if freeze_dinov2:
                     # Only one group (depth_head + cam_encoder)
                     optimizer.param_groups[0]["lr"] = lr * head_lr_mult
+                    if use_lora:
+                        optimizer.param_groups[1]["lr"] = lr * lora_lr_mult
                 else:
                     # Two groups (pretrained + others)
                     optimizer.param_groups[0]["lr"] = lr
@@ -1320,6 +1374,8 @@ Training Run Summary:
                 # Log learning rate
                 if freeze_dinov2:
                     writer.add_scalar('train/learning_rate', optimizer.param_groups[0]['lr'], iters)
+                    if use_lora:
+                        writer.add_scalar('train/learning_rate_lora', optimizer.param_groups[1]['lr'], iters)
                 else:
                     writer.add_scalar('train/learning_rate_pretrained', optimizer.param_groups[0]['lr'], iters)
                     writer.add_scalar('train/learning_rate_others', optimizer.param_groups[1]['lr'], iters)
@@ -1330,10 +1386,8 @@ Training Run Summary:
             # Test mode: save best.pth and latest.pth every N iterations for early sanity checks
             if args.test and rank == 0 and (i + 1) % args.test_save_every == 0:
                 os.makedirs(save_path, exist_ok=True)
-                if hasattr(model, 'module'):
-                    model_state_dict = model.module.state_dict()
-                else:
-                    model_state_dict = model.state_dict()
+                # LoRA updates are folded into the backbone weights (plain DA2 key layout)
+                model_state_dict = merged_state_dict(model.module if hasattr(model, 'module') else model)
                 checkpoint = {
                     'model': model_state_dict,
                     'optimizer': optimizer.state_dict(),
@@ -1347,6 +1401,7 @@ Training Run Summary:
                         'use_camera_intrinsics': args.use_camera_intrinsics,
                         'cam_token_inject_layer': args.cam_token_inject_layer,
                         'cam_features': args.cam_features,
+                    'cam_encoder_arch': args.cam_encoder,
                         'model_type': args.model_type,
                         'basic_target_space': None if is_metric else 'disparity',
                         'focal_jitter': args.focal_jitter,
@@ -1358,7 +1413,9 @@ Training Run Summary:
                         'res_jitter': args.res_jitter,
                         'canonical_focal': args.canonical_focal,
                         'jpeg_aug': args.jpeg_aug,
+                        'photo_aug': args.photo_aug,
                         'kitti_rgb': args.kitti_rgb,
+                        'lora': lora_config,
                     }
                 }
                 for ckpt_name in ['latest.pth', 'best.pth']:
@@ -1596,10 +1653,8 @@ Training Run Summary:
             # Ensure save directory exists (in case it was removed)
             os.makedirs(save_path, exist_ok=True)
             # Extract model state dict (handle DDP wrapper)
-            if hasattr(model, 'module'):
-                model_state_dict = model.module.state_dict()
-            else:
-                model_state_dict = model.state_dict()
+            # LoRA updates are folded into the backbone weights (plain DA2 key layout)
+            model_state_dict = merged_state_dict(model.module if hasattr(model, 'module') else model)
             
             checkpoint = {
                 'model': model_state_dict,
@@ -1614,6 +1669,7 @@ Training Run Summary:
                     'use_camera_intrinsics': args.use_camera_intrinsics,
                     'cam_token_inject_layer': args.cam_token_inject_layer,
                     'cam_features': args.cam_features,
+                    'cam_encoder_arch': args.cam_encoder,
                     'model_type': args.model_type,
                     'basic_target_space': None if is_metric else 'disparity',
                     'focal_jitter': args.focal_jitter,
@@ -1625,6 +1681,8 @@ Training Run Summary:
                     'res_jitter': args.res_jitter,
                         'canonical_focal': args.canonical_focal,
                         'jpeg_aug': args.jpeg_aug,
+                        'photo_aug': args.photo_aug,
+                        'lora': lora_config,
                 }
             }
 

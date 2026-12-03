@@ -20,4 +20,26 @@ text kept, deleted text, rows and list blocks dropped (abstracts, keywords, ackn
 Their `% REVIEW` comment lines had already been removed. Pre-finalize copies of the sources were saved in the
 session scratchpad; git history (last commit 7d5409a plus the working tree) holds the earlier text.
 
-No review update is pending.
+
+## R46 — 2026-12-03 — «بدحال» as the single Persian term for ill-posed (pending)
+
+Author's request: every Persian rendering of "ill-posed" becomes «بدحال» (chapter 2 already used it).
+
+- `tex/chapter3.tex` — focal-jitter paragraph (~l.374): edited, `\edrep{بدساخت}{بدحال}`.
+- `tex/chapter4.tex` — single-image analysis paragraph (~l.619): edited, `\edrep{بدساختی}{بدحالی}`.
+- `tex/chapter5.tex` — table cell on the exact transform (~l.157): edited, `\edrep{بدساخت}{بدحال}`.
+- Unmarked (cannot carry inline markup), to restore on revert: `tex/words.tex` `IllPosed` entry and the two
+  glossary rows in `tex/glossaries-settings.tex` (بدساخت → بدحال); `table.md` line 45 (بدوضعیت → بدحال).
+
+## R47 — 2026-12-03 — new subsection «تحلیل موارد ناموفق» (failure analysis), post-defense item D1 (pending)
+
+Author's request: a failure-analysis section on the places where the model did not get good results (the two
+failing test sets) with probable causes. This brings DIODE indoor and Middlebury back into the thesis, in this
+subsection only; the eight-set tables and counts are unchanged.
+
+- `tex/chapter4.tex` — new `\subsection` `subsec:md_failure_analysis` between `subsec:revised_cross_dataset` and
+  `subsec:md_campaign`: added (heading `\edadd`, four `edadded` paragraphs, new table `tab:md_failure_cases` in `\edaddbox`).
+- `tex/chapter4.tex` — `subsec:md_campaign`, sentence «هر مدل بر هشت مجموعه آزمون…»: edited, one `\edins` clause pointing to the new subsection.
+- `tex/chapter5.tex` — `sec:chapter5_limitations`, data/training-time paragraph: added one `\edadd` sentence after «…فقط با … هم‌تراز بود.».
+- Evidence: `results/multidomain/{md1_P,md1_C,released_hypersim_vitl,md2s_P1,md2s_C,md5s_P6a}/{diode_indoor,middlebury,nyu}.json`,
+  `results/multidomain/REPORT_md1_standard.md` (paired Wilcoxon). Persian wording by Codex from a fixed brief.

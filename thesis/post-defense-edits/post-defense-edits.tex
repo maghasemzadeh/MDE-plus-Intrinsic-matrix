@@ -1,0 +1,54 @@
+% فهرست اصلاحات پس از جلسه دفاع — منبع فایل thesis/post-defense-edits.pdf
+% ساخت: bash thesis/post-defense-edits/build.sh
+% هر اصلاح یک \pdedit است (پایین فایل). راهنما: .claude/skills/post-defense-edit/SKILL.md
+\documentclass[a4paper,12pt]{article}
+\usepackage[top=25mm,bottom=25mm,left=25mm,right=25mm]{geometry}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xepersian}
+\settextfont[Path={../font/}, BoldFont={IRLotusICEE_Bold.ttf}, ItalicFont={IRLotusICEE_Iranic.ttf}, BoldItalicFont={IRLotusICEE_BoldIranic.ttf}, Scale=1.15]{IRLotusICEE.ttf}
+\setlatintextfont[Path={../font/}, BoldFont={LiberationSerif-Bold.ttf}, ItalicFont={LiberationSerif-Italic.ttf}, BoldItalicFont={LiberationSerif-BoldItalic.ttf}]{LiberationSerif-Regular.ttf}
+\setdigitfont[Path={../font/}, BoldFont={IRLotusICEE_Bold.ttf}, Scale=1.15]{IRLotusICEE.ttf}
+\linespread{1.35}
+\setlength{\parindent}{0pt}
+\definecolor{pdRule}{HTML}{9E9E9E}
+
+% تاریخ آخرین به‌روزرسانی (شمسی)؛ با هر اصلاح تازه عوض شود.
+\newcommand{\pdupdated}{۱۲ آذر ۱۴۰۵}
+
+\newcounter{pdedit}
+% \pdedit{عنوان کوتاه}{نظر استاد}{اصلاح انجام‌شده}{محل در پایان‌نامه}
+\newcommand{\pdedit}[4]{%
+  \stepcounter{pdedit}%
+  \par\vspace{10pt}{\color{pdRule}\hrule}\vspace{6pt}
+  {\bfseries اصلاح \arabic{pdedit}: #1}\par\vspace{2pt}
+  \begin{description}[leftmargin=0pt, labelsep=0.5em, itemsep=1pt, topsep=2pt, parsep=0pt]
+    \item[نظر:] #2
+    \item[اصلاح:] #3
+    \item[محل:] #4
+  \end{description}}
+
+\begin{document}
+\begin{center}
+  {\Large\bfseries فهرست اصلاحات پس از جلسه دفاع}\\[6pt]
+  تخمین عمق بدون نظارت با استفاده از پارامترهای کالیبراسیون داخلی به عنوان ورودی\\[2pt]
+  محمدامین قاسم‌زاده
+\end{center}
+
+\begin{center}\small آخرین به‌روزرسانی: \pdupdated\end{center}
+
+شماره صفحه‌ها به نسخه اصلاح‌شده پایان‌نامه اشاره دارد.
+
+%%% PDEDITS-BEGIN (اصلاح‌های تازه را پیش از PDEDITS-END اضافه کنید)
+% D1 / R47
+\pdedit{افزودن زیربخش «تحلیل موارد ناموفق»}
+  {لازم است بخشی به تحلیل مواردی اختصاص یابد که مدل پیشنهادی در آن‌ها نتیجه خوبی نگرفته است، از جمله دو مجموعه آزمونی که مدل در آن‌ها ناموفق بود، و علت محتمل هر مورد بیان شود.}
+  {زیربخش تازه‌ای با عنوان «تحلیل موارد ناموفق» افزوده شد. در این زیربخش نتایج سه مدل بر دو مجموعه آزمون \lr{DIODE} داخلی و \lr{Middlebury} در یک جدول گزارش شده و برای هر مورد علت محتمل، با تکیه بر نسبت مقیاس و مشخصات دوربین و داده آموزشی، بیان شده است. در بخش محدودیت‌های فصل پنجم نیز یک جمله به این دو مورد اشاره می‌کند.}
+  {فصل ۴، زیربخش ۴–۶–۳ و جدول ۴–۱۷ (صفحه‌های ۸۴ تا ۸۶)؛ فصل ۵، بخش محدودیت‌های تحقیق (صفحه ۱۰۱)}
+%%% PDEDITS-END
+
+\ifnum\value{pdedit}=0
+  \par\vspace{12pt}هنوز اصلاحی ثبت نشده است.
+\fi
+\end{document}
